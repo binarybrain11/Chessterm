@@ -33,7 +33,7 @@ void initialize_black(char* e_path, int depth, Board* board, Engine* engine);
 void prand(Board* board, Engine* white_engine, Engine* black_engine);
 void sanity_check(Board* board, Engine* engine);
 
-struct flags { 
+struct flags {
     char* fen;
     char* white_engine;
     char* black_engine;
@@ -45,12 +45,13 @@ struct flags {
     int port;
     int swap;
 };
+
 static int parse_opt (int key, char *arg, struct argp_state *state)
 {
     struct flags *flags = state->input;
     switch (key)
     {
-        case 'f': 
+        case 'f':
             flags->fen = arg;
             break;
         case 'w':
@@ -82,9 +83,139 @@ static int parse_opt (int key, char *arg, struct argp_state *state)
     return 0;
 }
 
+int init_flags (struct flags *flags, int argc, char **argv)
+{
+    flags->fen = NULL;
+    flags->black_engine = NULL;
+    flags->white_engine = NULL;
+    flags->white_depth = 5;
+    flags->black_depth = 5;
+    flags->random = 0;
+    flags->is_server = 0;
+    flags->host = NULL;
+    flags->port = 5000;
+    flags->swap = 0;
+
+    struct argp_option options[] = {
+        {"fen", 'f', "STRING", 0,
+            "Supply a FEN to determine the starting position of the game."},
+        {0, 0, 0, 0, "Engines:", 1},
+        {"white_engine", 'w', "PATH", 0,
+            "The path of the engine that will play as white."},
+        {"black_engine", 'b', "PATH", 0,
+            "The path of the engine that will play as black."},
+        {"white_depth", 500, "DEPTH", 0,
+            "The depth that the white engine should look."},
+        {"black_depth", 501, "DEPTH", 0,
+            "The depth that the white engine should look."},
+        {"random", 'r', 0, 0,
+            "Randomly assign engine(s) to black or white."},
+        {0,0,0,0, "Networking:", 7},
+        { "host", 'h', 0, 0, "Allow connections from another player", 0},
+        { "connect", 'c', "IP", 0, "Connect to a host", 0},
+        { "port", 'p', "PORT", 0, "Port for connecting to host", 0},
+        { "swap", 502, 0, 0, "Swap colors for host and client", 0},
+        {0}};
+    struct argp argp = { options, parse_opt };
+    int r = argp_parse(&argp, argc, argv, 0, 0, flags);
+    return r;
+}
+
+int init_players(struct flags *flags, Board *board, Engine *white_engine,
+                                                    Engine *black_engine)
+{
+    if (flags->random)
+    {
+        int temp = rand() % 2;
+        if (flags->white_engine && flags->black_engine && temp)
+        {
+            char* temp_e = flags->white_engine;
+            int temp_d = flags->white_depth;
+            flags->white_engine = flags->black_engine;
+            flags->white_depth = flags->black_depth;
+            flags->black_engine = temp_e;
+            flags->black_depth = temp_d;
+        }
+        else if (flags->white_engine && temp)
+        {
+            flags->black_engine = flags->black_engine;
+            flags->black_depth = flags->black_depth;
+            flags->white_engine = NULL;
+        }
+        else if (flags->black_engine && temp)
+        {
+            flags->white_engine = flags->black_engine;
+            flags->white_depth = flags->black_depth;
+            flags->black_engine = NULL;
+        }
+    }
+    if (flags->white_engine)
+    {
+        initialize_white(flags->white_engine, flags->white_depth, board,
+                         white_engine);
+    }
+    if (flags->black_engine)
+    {
+        initialize_black(flags->black_engine, flags->black_depth, board,
+                         black_engine);
+    }
+
+}
+
+int init_networking(struct flags *flags, Board *board, int *bools)
+{
+    int peerfd = -1;
+    if (flags->is_server && flags->port)
+    {
+        printf("Waiting for client connection...  ");
+        peerfd = SetupServer(flags->port);
+        printf("Connection established!\n");
+        if (flags->swap)
+            SendCommand(peerfd, "swap");
+        else
+            *bools |= FLIPPED;
+        if (flags->fen)
+        {
+            SendCommand(peerfd, "loadfen");
+            SendCommand(peerfd, flags->fen);
+        }
+        SendCommand(peerfd, "ready");
+    }
+    else if (flags->host && flags->port)
+    {
+        peerfd = SetupClient(flags->host, flags->port);
+        int setup_finished = 0;
+        while (!setup_finished)
+        {
+            char* resp = RecvCommand(peerfd);
+            if (resp== NULL)
+            {
+                printf("Connection to other user broken\n");
+                exit(0);
+            }
+            int rv = ProcessCommand(board, resp);
+            if (rv == SWAP)
+                *bools |= FLIPPED;
+            if (!strcmp(resp, "loadfen"))
+            {
+                free(resp);
+                resp = RecvCommand(peerfd);
+                load_fen(board, resp);
+            }
+            if (!strcmp(resp, "ready"))
+                setup_finished = 1;
+            free(resp);
+        }
+    }
+    return peerfd;
+}
+
 int main(int argc, char** argv)
 {
     srand(time(0));
+
+    struct flags flags;
+    int r = init_flags(&flags, argc, argv);
 
     // Switch to alternate buffer
     //printf("\e[?1049h\e[2J");
@@ -98,162 +229,36 @@ int main(int argc, char** argv)
      * 0x10 is is threefold repitition
      * 0x20 is MAX_HISTORY
      * 0x40 is MAX_STORED_POSITIONS
-     * 
+     *
      * 0x100 is autoflipping
      * 0x200 was an engine assigned a side randomly
      * 0x400 is set when a command should be processed rather than a move,
      *       for example, when there are two engines, process user input
      *       before letting the engines play
-     * 
+     *
      * Stop bit should be set to stop the program, should be 0 while running
      */
     int bools = 0;
-    #ifdef AUTOFLIP
-        if (AUTOFLIP)
-            bools |= AUTOFLIP;
-    #endif
 
     char notes[NOTES_LENGTH];
     Board board;
     board.notes = notes;
-    default_board(&board); 
+    default_board(&board);
+    if (flags.fen)
+        load_fen(&board, flags.fen);
+
     Engine white_engine;
     white_engine.pid = 0;
     Engine black_engine;
     black_engine.pid = 0;
-
-    char* last_pgn = NULL;
-
-    /* Flags processing */
-    struct flags flags;
-    flags.fen = NULL;
-    flags.black_engine = NULL;
-    flags.white_engine = NULL;
-    flags.white_depth = 5;
-    flags.black_depth = 5;
-    flags.random = 0;
-    flags.is_server = 0;
-    flags.host = NULL;
-    flags.port = 5000;
-    flags.swap = 0;
-
-
-    struct argp_option options[] = {
-        {"fen", 'f', "STRING", 0, 
-            "Supply a FEN to determine the starting position of the game."},
-        {0, 0, 0, 0, "Engines:", 1},
-        {"white_engine", 'w', "PATH", 0, 
-            "The path of the engine that will play as white."},
-        {"black_engine", 'b', "PATH", 0, 
-            "The path of the engine that will play as black."},
-        {"white_depth", 500, "DEPTH", 0, 
-            "The depth that the white engine should look."},
-        {"black_depth", 501, "DEPTH", 0, 
-            "The depth that the white engine should look."},
-        {"random", 'r', 0, 0, 
-            "Randomly assign engine(s) to black or white."},
-        {0,0,0,0, "Networking:", 7},
-        { "host", 'h', 0, 0, "Allow connections from another player", 0},
-        { "connect", 'c', "IP", 0, "Connect to a host", 0},
-        { "port", 'p', "PORT", 0, "Port for connecting to host", 0},
-        { "swap", 502, 0, 0, "Swap colors for host and client", 0},
-        {0}};
-    struct argp argp = { options, parse_opt };
-    int r = argp_parse(&argp, argc, argv, 0, 0, &flags);
-    if (flags.fen)
-        load_fen(&board, flags.fen);
-    if (flags.random)
-    {
-        int temp = rand() % 2;
-        if (flags.white_engine && flags.black_engine && temp)
-        {
-            char* temp_e = flags.white_engine;
-            int temp_d = flags.white_depth;
-            flags.white_engine = flags.black_engine;
-            flags.white_depth = flags.black_depth;
-            flags.black_engine = temp_e;
-            flags.black_depth = temp_d;
-        }
-        else if (flags.white_engine && temp)
-        {
-            flags.black_engine = flags.black_engine;
-            flags.black_depth = flags.black_depth;
-            flags.white_engine = NULL;
-        }
-        else if (flags.black_engine && temp)
-        {
-            flags.white_engine = flags.black_engine;
-            flags.white_depth = flags.black_depth;
-            flags.black_engine = NULL;
-        }
-    }
-    if (flags.white_engine)
-    {
-        initialize_white(flags.white_engine, flags.white_depth, &board,
-                         &white_engine);
-    }
-    if (flags.black_engine)
-    {
-        initialize_black(flags.black_engine, flags.black_depth, &board,
-                         &black_engine);
-    }
+    init_players(&flags, &board, &white_engine, &black_engine);
     if (black_engine.pid && white_engine.pid)
         bools |= COMMAND;
 
-    /* Set up networking */
-    int client = -1;
-    int host = -1;
-    int host_col = 1;
-    int client_col = 0;
-    if (flags.is_server && flags.port)
-    {
-        client = SetupServer(flags.port);
-        if (flags.swap)
-        {
-            int t = host_col;
-            host_col = client_col;
-            client_col = t; 
-            SendCommand(client, "swap");
-        }
-        else
-            bools |= FLIPPED;
-        if (flags.fen)
-        {
-            SendCommand(client, "loadfen");
-            SendCommand(client, flags.fen);
-        }
-        SendCommand(client, "ready");
-    }
-    else if (flags.host && flags.port)
-    {
-        host = SetupClient(flags.host, flags.port);
-        int setup_finished = 0;
-        while (!setup_finished)
-        {
-            char* resp = RecvCommand(host);
-            if (resp== NULL) {
-                printf("Connection to other user broken\n");
-                exit(0);
-            }
-            int rv = ProcessCommand(&board, resp);
-            if (rv == SWAP)
-            {
-                int t = host_col;
-                host_col = client_col;
-                client_col = t; 
-                bools |= FLIPPED;
-            }
-            if (!strcmp(resp, "loadfen"))
-            {
-                free(resp);
-                resp = RecvCommand(host);
-                load_fen(&board, resp);
-            }
-            if (!strcmp(resp, "ready"))
-                setup_finished = 1;
-            free(resp);
-        }
-    }
+    char* last_pgn = NULL;
+
+    int peerfd = init_networking(&flags, &board, &bools);
+    int peer_col = bools & FLIPPED ? 1 : 0;
 
     setlocale(LC_ALL, "");
     initscr();
@@ -277,21 +282,20 @@ int main(int argc, char** argv)
         refresh();
 
         /* If human move */
-        if (( board.to_move && !black_engine.pid) || 
-            (!board.to_move && !white_engine.pid) || 
+        if (( board.to_move && !black_engine.pid) ||
+            (!board.to_move && !white_engine.pid) ||
             (bools & COMMAND))
         {
             char move[256];
             int res = 0;
-            if (host >= 0 || client >= 0)
+            if (peerfd >= 0)
             {
                 struct pollfd inputs[2];
                 inputs[0].fd = 0;
                 inputs[0].events = POLLIN;
-                inputs[1].fd = (host >= 0) ? host : client;
+                inputs[1].fd = peerfd;
                 inputs[1].events = POLLIN;
-                int opponent_color = (host >= 0) ? host_col : client_col;
-                if (board.to_move == opponent_color)
+                if (board.to_move == peer_col)
                     printf("Waiting on opponent...\n");
                 mvprintw(getcury(stdscr), 0, ": ");
                 echo();
@@ -302,20 +306,19 @@ int main(int argc, char** argv)
                 while ((ret_poll = poll(inputs, 2, 100)) == 0);
                 if (ret_poll > 0)
                 {
-                    int user = (host >= 0) ? host : client;
                     if (inputs[0].revents & POLLIN)
                     {
                         //scanf("%30s", move);
                         getnstr(move, 30);
                         res = ProcessCommand(&board, move);
-                        if (res == MOVE && board.to_move == opponent_color)
+                        if (res == MOVE && board.to_move == peer_col)
                             continue;
                         if (is_networked_command(move))
-                            SendCommand(user, move);
+                            SendCommand(peerfd, move);
                     }
                     if (inputs[1].revents & POLLIN)
                     {
-                        char* response = RecvCommand(user);
+                        char* response = RecvCommand(peerfd);
                         if (response == NULL)
                         {
                             printf("Connection to opponent broken\n");
@@ -325,7 +328,7 @@ int main(int argc, char** argv)
                         res = ProcessCommand(&board, response);
                         strcpy(move, response);
                         free(response);
-                        if (res == MOVE && board.to_move != opponent_color)
+                        if (res == MOVE && board.to_move != peer_col)
                             continue;
                     }
                 }
@@ -345,21 +348,19 @@ int main(int argc, char** argv)
             {
                 if (white_engine.pid){
                     send_ucinewgame(white_engine.write);
-                    memcpy(board.white_name, white_engine.name, 
+                    memcpy(board.white_name, white_engine.name,
                            strlen(white_engine.name) + 1);
                 }
                 if (black_engine.pid){
                     send_ucinewgame(black_engine.write);
-                    memcpy(board.black_name, black_engine.name, 
+                    memcpy(board.black_name, black_engine.name,
                            strlen(black_engine.name) + 1);
                 }
             }
             else if (res == SWAP)
             {
-                int t = host_col;
-                host_col = client_col;
-                client_col = t;
                 bools ^= FLIPPED;
+                peer_col ^= 1;
                 continue;
             }
             else if (res != MOVE)
@@ -386,14 +387,14 @@ int main(int argc, char** argv)
             {
                 engine_move = get_engine_move(&board, &white_engine);
             }
-            
+
             int i;
             i = move_piece(&board, &engine_move);
             if (i == -1)
             {
                 print_debug("%d to play\n", board.to_move);
                 print_debug("Move: %d Trying %c%d to %c%d\n", board.moves,
-                        engine_move.src_file + 'a' , engine_move.src_rank + 1, 
+                        engine_move.src_file + 'a' , engine_move.src_rank + 1,
                         engine_move.dest%8+'a', 8-engine_move.dest/8);
             }
 
@@ -407,7 +408,7 @@ int main(int argc, char** argv)
 
 
         bools |= is_gameover(&board);
-        
+
         if (bools & (CHECKMATE | FIFTY | STALEMATE | THREEFOLD | MAXHIST | MAXPOS))
         {
             int idx = 0;
@@ -445,8 +446,8 @@ int main(int argc, char** argv)
             memcpy(last_pgn, pgn, strlen(pgn) + 1);
             free(pgn);
 
-            idx += snprintf(board.notes + idx, 
-                    NOTES_LENGTH - strlen(board.notes), 
+            idx += snprintf(board.notes + idx,
+                    NOTES_LENGTH - strlen(board.notes),
                     "\nTo play again, use \e[38;5;40m: new\e[m \n");
         }
     }
@@ -456,10 +457,11 @@ int main(int argc, char** argv)
         stop_engine(&white_engine);
     if (black_engine.pid)
         stop_engine(&black_engine);
-    if (host >= 0)
-        CloseClient(host);
-    if (client >= 0)
-        CloseServer(client);
+    if (peerfd)
+        if (flags.is_server)
+            CloseServer(peerfd);
+        else
+            CloseClient(peerfd);
     if (last_pgn)
         free(last_pgn);
     print_fancy(&board);
@@ -566,7 +568,7 @@ int engine_v_engine(char* fen, int silent)
 
             print_debug("%d to play\n", board.to_move);
             print_debug("Move: %d Trying %c%d to %c%d\n", board.moves,
-                    engine_move.src_file + 'a' , engine_move.src_rank + 1, 
+                    engine_move.src_file + 'a' , engine_move.src_rank + 1,
                     engine_move.dest%8+'a', 8-engine_move.dest/8);
         }
         game_win = is_gameover(&board);
@@ -616,7 +618,7 @@ int engine_v_engine(char* fen, int silent)
         return -1;
     else if (game_win > 2)
         return 0;
-    else 
+    else
         return game_win;
 }
 
@@ -758,7 +760,7 @@ int engine_v_stockfish(Engine* engine, int silent, FILE* fp)
 
             print_debug("%d to play\n", board.to_move);
             print_debug("Move: %d Trying %c%d to %c%d\n", board.moves,
-                    engine_move.src_file + 'a' , engine_move.src_rank + 1, 
+                    engine_move.src_file + 'a' , engine_move.src_rank + 1,
                     engine_move.dest%8+'a', 8-engine_move.dest/8);
         }
         game_win = is_gameover(&board);
@@ -818,7 +820,7 @@ int engine_v_stockfish(Engine* engine, int silent, FILE* fp)
         return -1;
     else if (game_win > 2)
         return 0;
-    else 
+    else
         return game_win;
 }
 
@@ -939,7 +941,7 @@ void thousand_games(Engine* white_engine, Engine* black_engine)
             {
                 print_debug("%d to play\n", board.to_move);
                 print_debug("Move: %d Trying %c%d to %c%d\n", board.moves,
-                        engine_move.src_file + 'a' , engine_move.src_rank + 1, 
+                        engine_move.src_file + 'a' , engine_move.src_rank + 1,
                         engine_move.dest%8+'a', 8-engine_move.dest/8);
             }
             result = is_gameover(&board);
@@ -967,7 +969,7 @@ void thousand_games(Engine* white_engine, Engine* black_engine)
     }
     t = clock() - t;
     double time_taken = ((double)t)/CLOCKS_PER_SEC;
-    printf("Time taken: %f seconds\nWhite: %d\nBlack: %d\nDraw: %d\n", 
+    printf("Time taken: %f seconds\nWhite: %d\nBlack: %d\nDraw: %d\n",
             time_taken, white_win, black_win, draw);
     fclose(games);
     stop_engine(white_engine);
@@ -992,8 +994,8 @@ void initialize_white(char* e_path, int depth, Board* board, Engine* engine)
 
 void prand(Board *board, Engine* white_engine, Engine* black_engine)
 {
-    /* Threshold is how much better an engine must be before being 
-     * nerfed. 
+    /* Threshold is how much better an engine must be before being
+     * nerfed.
      *
      * Precision is how many sig figs in the percentage. */
     const float threshold = .25;
@@ -1020,16 +1022,16 @@ void prand(Board *board, Engine* white_engine, Engine* black_engine)
         default_board(board);
         if (i & 1)
         {
-            memcpy(&board->white_name, black_engine->name, 
+            memcpy(&board->white_name, black_engine->name,
                    strlen(black_engine->name) + 1);
-            memcpy(&board->black_name, white_engine->name, 
+            memcpy(&board->black_name, white_engine->name,
                    strlen(white_engine->name) + 1);
         }
-        else 
+        else
         {
-            memcpy(&board->black_name, black_engine->name, 
+            memcpy(&board->black_name, black_engine->name,
                    strlen(black_engine->name) + 1);
-            memcpy(&board->white_name, white_engine->name, 
+            memcpy(&board->white_name, white_engine->name,
                    strlen(white_engine->name) + 1);
         }
         send_ucinewgame(white_engine->write);
@@ -1048,8 +1050,8 @@ void prand(Board *board, Engine* white_engine, Engine* black_engine)
                 if (nerf == 1 && rand()%precision > mid)
                 {
                     engine_move = Erandom_move(board);
-                } 
-                else 
+                }
+                else
                 {
                     engine_move = get_engine_move(board, white_engine);
                 }
@@ -1073,7 +1075,7 @@ void prand(Board *board, Engine* white_engine, Engine* black_engine)
                 {
                     dprintf(2, "%s to play\n", white_engine->name);
                 }
-                else 
+                else
                 {
                     dprintf(2, "%s to play\n", black_engine->name);
                 }
@@ -1081,7 +1083,7 @@ void prand(Board *board, Engine* white_engine, Engine* black_engine)
                 export_fen(board, fen);
                 printf("%s\n", fen);
                 dprintf(2, "Move: %d Trying %c%d to %c%d\n", board->moves,
-                        engine_move.src_file + 'a' , 8 - engine_move.src_rank, 
+                        engine_move.src_file + 'a' , 8 - engine_move.src_rank,
                         engine_move.dest%8+'a', 8-engine_move.dest/8);
             }
             result = is_gameover(board);
@@ -1113,13 +1115,13 @@ void prand(Board *board, Engine* white_engine, Engine* black_engine)
         /* Should an engine be nerfed? */
         if ((float)i * threshold < score_diff && i > min_games)
         {
-            if (nerf < 0) 
+            if (nerf < 0)
             {
                 if (white_win > black_win)
                 {
                     nerf = 1;
                 }
-                else 
+                else
                 {
                     nerf = 0;
                 }
@@ -1144,19 +1146,19 @@ void prand(Board *board, Engine* white_engine, Engine* black_engine)
     double t_taken = ((double)t_out) / 1000;
     if (nerf == 0)
     {
-        printf("%s at depth %d equates to %s at depth %d performing at %f%%.", 
-               white_engine->name, white_engine->depth, black_engine->name, 
+        printf("%s at depth %d equates to %s at depth %d performing at %f%%.",
+               white_engine->name, white_engine->depth, black_engine->name,
                black_engine->depth, 100*(float)mid/(float)precision);
-    } 
+    }
     else if (nerf == 1)
     {
-        printf("%s at depth %d equates to %s at depth %d performing at %f%%.", 
-               black_engine->name, black_engine->depth, white_engine->name, 
+        printf("%s at depth %d equates to %s at depth %d performing at %f%%.",
+               black_engine->name, black_engine->depth, white_engine->name,
                white_engine->depth, 100*(float)mid/(float)precision);
     }
-    else 
+    else
     {
-        printf("%s and %s are evenly matched.", black_engine->name, 
+        printf("%s and %s are evenly matched.", black_engine->name,
                white_engine->name);
     }
     printf("\nTime taken: %f seconds\n", t_taken);
@@ -1181,7 +1183,7 @@ void sanity_check(Board* board, Engine* engine)
             export_fen(board, fen);
             printf("%s\n ----------------------------------------------", fen);
             dprintf(2, "Move: %d Trying %c%d to %c%d\n", board->moves,
-                    move.src_file + 'a' , 8 - move.src_rank, 
+                    move.src_file + 'a' , 8 - move.src_rank,
                     move.dest%8+'a', 8-move.dest/8);
         }
         else

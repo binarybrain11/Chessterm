@@ -154,6 +154,7 @@ struct Command commands[] = {
     {"save", SaveCommand, 0, "Save game PGN to file"},
     {"swap", SwapCommand, 1, "Swap colors of online play"},
     {"exit", ExitCommand, 1, "Exit Program"},
+    {"quit", ExitCommand, 1, "Exit Program"},
     { 0 }
 };
 

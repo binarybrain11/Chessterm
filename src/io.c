@@ -489,9 +489,6 @@ void print_fancy(Board* board)
 
     for (i = 0; i < 64; ++i)
     {
-        /* Bullshit that colors them checkered-like
-         * - Courtesy of Zach Gorman
-         */
         uint8_t square = board->position[i];
         if (prev_dest != -1 && (i == prev_src || i == prev_dest))
         {
@@ -502,6 +499,9 @@ void print_fancy(Board* board)
         }
         else
         {
+        /* Bullshit that colors them checkered-like
+         * - Courtesy of Zach Gorman
+         */
             if (!(!(i & 1) ^ !(i & 8)))
                 printf("\e[48;5;%dm", LIGHT);
             else
