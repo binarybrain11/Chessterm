@@ -531,6 +531,7 @@ void print_last_move(Board* board)
     fflush(stderr);
 }
 
+#ifdef ENGINE_H
 /* Runs a game between my custom engine and itself. If silent is non-zero, there
  * will be no output regarding the game
  */
@@ -823,6 +824,7 @@ int engine_v_stockfish(Engine* engine, int silent, FILE* fp)
     else
         return game_win;
 }
+#endif
 
 /* Play a game against the loaded uci engine */
 void play_engine(Engine* engine)
